@@ -3,9 +3,7 @@ import os
 import tempfile
 import textwrap
 import numpy as np
-import requests
 import streamlit as st
-from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 import edge_tts
 from moviepy.editor import (
@@ -35,7 +33,8 @@ VOICES = {
 
 
 def fetch_title_from_link(url: str) -> str:
-    """Cuba ambil tajuk asas dari pautan jika dibenarkan pelayan."""
+    """Ambil petunjuk nama produk asas dari pautan jika ada."""
+    return ""
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
         res = requests.get(url, headers=headers, timeout=5)

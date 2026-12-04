@@ -1,11 +1,10 @@
-import asyncio
 import os
 import tempfile
 import textwrap
 import numpy as np
 import streamlit as st
+from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
-import edge_tts
 from moviepy.editor import (
     AudioFileClip,
     CompositeVideoClip,
@@ -20,29 +19,19 @@ W, H = 720, 1280
 FPS = 24
 
 CTA_TEMPLATES = {
-    "Urgency / Stok Terhad": "🔥 STOK CEPAT HABIS! KLIK BEG KUNING SEKARANG 👇",
-    "Racun Lembut (Soft-Sell)": "✨ NAK YANG SAMA? TEKAN BEG KUNING DI BAWAH 👇",
-    "Fokus Harga Murah": "💸 HARGA PROMO HARI INI! CEK BEG KUNING 👇",
-    "Masalah & Solusi": "✅ SELESAI MASALAH ANDA! KLIK LINK BEG KUNING 👇",
+    "Urgency / Stok Terhad": "STOK CEPAT HABIS! KLIK BEG KUNING SEKARANG",
+    "Racun Lembut (Soft-Sell)": "NAK YANG SAMA? TEKAN BEG KUNING DI BAWAH",
+    "Fokus Harga Murah": "HARGA PROMO HARI INI! CEK BEG KUNING",
+    "Masalah & Solusi": "SELESAI MASALAH ANDA! KLIK LINK BEG KUNING",
 }
 
 VOICES = {
-    "Yasmin (Perempuan - Melayu Malaysia)": "ms-MY-YasminNeural",
-    "Osman (Lelaki - Melayu Malaysia)": "ms-MY-OsmanNeural",
+    "Suara AI Melayu (gTTS)": "ms",
 }
 
 
 def fetch_title_from_link(url: str) -> str:
     """Ambil petunjuk nama produk asas dari pautan jika ada."""
-    return ""
-    try:
-        headers = {"User-Agent": "Mozilla/5.0"}
-        res = requests.get(url, headers=headers, timeout=5)
-        soup = BeautifulSoup(res.text, "html.parser")
-        if soup.title and soup.title.string:
-            return soup.title.string.strip()[:80]
-    except Exception:
-        pass
     return ""
 
 
@@ -72,7 +61,6 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
         except Exception as e:
             st.warning(f"Mod fallback digunakan (Ralat Gemini API: {e})")
 
-    # Fallback percuma tanpa API key
     skrip = (
         f"Menyesal tak beli {product_name} ni dari dulu! "
         f"Memang padu sebab {usp}. "
@@ -87,18 +75,17 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
     return skrip, char_prompt
 
 
-async def synthesize_voice_and_timings(text: str, voice: str, out_mp3: str):
-    """Jana audio MP3 percuma dan rekod masa tepat setiap perkataan untuk auto-subtitles."""
-    communicate = edge_tts.Communicate(text, voice, rate="+8%")
+def generate_voice_and_timings(text: str, out_mp3: str):
+    """Jana fail MP3 suara Melayu menggunakan gTTS dan anggaran masa kapsyen."""
+    tts = gTTS(text=text, lang="ms")
+    tts.save(out_mp3)
+    raw_words = [w for w in text.split() if w.strip()]
+    est_total = max(len(raw_words) * 0.42, 4.0)
+    step = est_total / max(len(raw_words), 1)
     words = []
-    with open(out_mp3, "wb") as f:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start = chunk["offset"] / 10_000_000
-                dur = chunk["duration"] / 10_000_000
-                words.append((start, start + dur, chunk["text"]))
+    for idx, w in enumerate(raw_words):
+        start = idx * step
+        words.append((start, start + step, w))
     return words
 
 
@@ -156,8 +143,14 @@ def load_font(size: int):
     return ImageFont.load_default()
 
 
-def create_text_overlay(text: str, y_pos: int, bg_color=(0, 0, 0, 190), text_color=(255, 230, 0, 255), font_size=44):
-    """Lukis kapsyen atau banner CTA menggunakan Pillow (tiada ralat ImageMagick)."""
+def create_text_overlay(
+    text: str,
+    y_pos: int,
+    bg_color=(0, 0, 0, 190),
+    text_color=(255, 230, 0, 255),
+    font_size=44,
+):
+    """Lukis kapsyen atau banner CTA menggunakan Pillow."""
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     font = load_font(font_size)
@@ -182,11 +175,11 @@ def create_text_overlay(text: str, y_pos: int, bg_color=(0, 0, 0, 190), text_col
 
 # --- ANTARAMUKA STREAMLIT ---
 st.set_page_config(page_title="Shopee Affiliate AI Video", layout="centered")
-st.title("🛍️ Shopee Affiliate AI Video Generator")
+st.title("Shopee Affiliate AI Video Generator")
 st.caption("Jana video 10–20 saat lengkap dengan suara Melayu, klip karakter, auto-subtitles & CTA.")
 
 with st.sidebar:
-    st.header("⚙️ Tetapan Percuma")
+    st.header("Tetapan Percuma")
     api_key = st.text_input("Gemini API Key (Pilihan - Percuma)", type="password")
     voice_label = st.selectbox("Pilih Suara AI", list(VOICES.keys()))
     cta_choice = st.selectbox("Templat CTA", list(CTA_TEMPLATES.keys()))
@@ -202,29 +195,42 @@ if shopee_link and st.button("Cuba Baca Tajuk Dari Link"):
         st.info("Shopee menyekat akses terus. Sila taip nama produk di bawah.")
 
 product_name = st.text_input("2. Nama Produk", value=st.session_state.get("prod_name", ""))
-usp = st.text_area("3. Kelebihan Utama / Harga Promo", placeholder="Contoh: Tahan panas 12 jam, anti tumpah, harga bawah RM25 sahaja")
+usp = st.text_area(
+    "3. Kelebihan Utama / Harga Promo",
+    placeholder="Contoh: Tahan panas 12 jam, anti tumpah, harga bawah RM25 sahaja",
+)
 
 col1, col2 = st.columns(2)
 with col1:
-    char_video_file = st.file_uploader("4. Klip Video Karakter Pegang Produk (MP4 - Pilihan)", type=["mp4", "mov"])
+    char_video_file = st.file_uploader(
+        "4. Klip Video Karakter Pegang Produk (MP4 - Pilihan)", type=["mp4", "mov"]
+    )
 with col2:
-    product_images = st.file_uploader("5. Gambar Produk (Muat naik 2–4 keping)", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+    product_images = st.file_uploader(
+        "5. Gambar Produk (Muat naik 2–4 keping)",
+        type=["jpg", "jpeg", "png"],
+        accept_multiple_files=True,
+    )
 
-if st.button("✍️ Langkah 1: Jana Skrip & Prompt Karakter"):
+if st.button("Langkah 1: Jana Skrip & Prompt Karakter"):
     if not product_name:
         st.error("Sila masukkan nama produk terlebih dahulu.")
     else:
-        skrip, char_prompt = generate_script_and_prompt(product_name, usp or "berkualiti tinggi dan berbaloi", custom_cta, api_key)
+        skrip, char_prompt = generate_script_and_prompt(
+            product_name, usp or "berkualiti tinggi dan berbaloi", custom_cta, api_key
+        )
         st.session_state["skrip"] = skrip
         st.session_state["char_prompt"] = char_prompt
 
 if "skrip" in st.session_state:
-    st.subheader("📝 Skrip Suara (Boleh Sunting)")
-    final_script = st.text_area("Skrip (Sasaran 10–20 saat)", value=st.session_state["skrip"], height=100)
-    st.subheader("🤖 Prompt Karakter AI (Salin ke Kling / PixVerse)")
+    st.subheader("Skrip Suara (Boleh Sunting)")
+    final_script = st.text_area(
+        "Skrip (Sasaran 10–20 saat)", value=st.session_state["skrip"], height=100
+    )
+    st.subheader("Prompt Karakter AI (Salin ke Kling / PixVerse)")
     st.code(st.session_state["char_prompt"], language="text")
 
-    if st.button("🎬 Langkah 2: Render Video MP4"):
+    if st.button("Langkah 2: Render Video MP4"):
         if not product_images and not char_video_file:
             st.error("Sila muat naik sekurang-kurangnya 1 gambar produk atau klip karakter.")
         else:
@@ -233,14 +239,10 @@ if "skrip" in st.session_state:
                     audio_path = os.path.join(tmp, "voice.mp3")
                     out_path = os.path.join(tmp, "affiliate_video.mp4")
 
-                    # 1. Jana suara & masa subtitle
-                    words = asyncio.run(
-                        synthesize_voice_and_timings(final_script, VOICES[voice_label], audio_path)
-                    )
+                    words = generate_voice_and_timings(final_script, audio_path)
                     audio_clip = AudioFileClip(audio_path)
                     total_dur = min(max(audio_clip.duration + 0.5, 10.0), 20.0)
 
-                    # 2. Bina klip visual (Karakter dahulu, diikuti klip zoom produk)
                     visual_clips = []
                     used_dur = 0.0
 
@@ -263,9 +265,10 @@ if "skrip" in st.session_state:
                             pil_img = Image.open(img_file)
                             visual_clips.append(make_zoom_clip(pil_img, per_img))
 
-                    base_video = concatenate_videoclips(visual_clips, method="compose").set_duration(total_dur)
+                    base_video = concatenate_videoclips(visual_clips, method="compose").set_duration(
+                        total_dur
+                    )
 
-                    # 3. Auto-subtitles + Banner CTA pada 4 saat terakhir
                     layers = [base_video]
                     for start, end, phrase in group_subtitles(words, words_per_chunk=3):
                         sub_img = create_text_overlay(phrase, y_pos=int(H * 0.72), font_size=46)
@@ -277,7 +280,7 @@ if "skrip" in st.session_state:
                     cta_img = create_text_overlay(
                         custom_cta,
                         y_pos=int(H * 0.87),
-                        bg_color=(238, 77, 45, 240),  # Warna oren Shopee
+                        bg_color=(238, 77, 45, 240),
                         text_color=(255, 255, 255, 255),
                         font_size=34,
                     )
@@ -296,7 +299,7 @@ if "skrip" in st.session_state:
                     st.success("Video siap dijana!")
                     st.video(video_bytes)
                     st.download_button(
-                        "⬇️ Muat Turun Video Affiliate (MP4)",
+                        "Muat Turun Video Affiliate (MP4)",
                         data=video_bytes,
                         file_name="shopee_affiliate_video.mp4",
                         mime="video/mp4",

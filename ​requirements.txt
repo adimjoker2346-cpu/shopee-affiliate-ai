@@ -1,7 +1,8 @@
 streamlit
-edge-gTTS
+gTTS
 moviepy==1.0.3
 pillow
 numpy
 google-genai
+
 

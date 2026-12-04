@@ -1,9 +1,9 @@
 import os
 import tempfile
 import textwrap
+import wave
 import numpy as np
 import streamlit as st
-from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import (
     AudioFileClip,
@@ -26,7 +26,7 @@ CTA_TEMPLATES = {
 }
 
 VOICES = {
-    "Suara AI Melayu (gTTS)": "ms",
+    "Mod Auto-Durasi (Tanpa TTS Luar)": "auto",
 }
 
 
@@ -75,12 +75,18 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
     return skrip, char_prompt
 
 
-def generate_voice_and_timings(text: str, out_mp3: str):
-    """Jana fail MP3 suara Melayu menggunakan gTTS dan anggaran masa kapsyen."""
-    tts = gTTS(text=text, lang="ms")
-    tts.save(out_mp3)
+def generate_voice_and_timings(text: str, out_audio: str):
+    """Jana fail audio WAV fallback dan anggaran masa kapsyen supaya video tetap boleh di-render."""
     raw_words = [w for w in text.split() if w.strip()]
-    est_total = max(len(raw_words) * 0.42, 4.0)
+    est_total = max(len(raw_words) * 0.42, 10.0)
+    est_total = min(est_total, 20.0)
+    sample_rate = 22050
+    n_samples = int(sample_rate * est_total)
+    with wave.open(out_audio, "w") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(np.zeros(n_samples, dtype=np.int16).tobytes())
     step = est_total / max(len(raw_words), 1)
     words = []
     for idx, w in enumerate(raw_words):
@@ -176,12 +182,12 @@ def create_text_overlay(
 # --- ANTARAMUKA STREAMLIT ---
 st.set_page_config(page_title="Shopee Affiliate AI Video", layout="centered")
 st.title("Shopee Affiliate AI Video Generator")
-st.caption("Jana video 10–20 saat lengkap dengan suara Melayu, klip karakter, auto-subtitles & CTA.")
+st.caption("Jana video 10–20 saat lengkap dengan klip produk, auto-subtitles & CTA.")
 
 with st.sidebar:
     st.header("Tetapan Percuma")
     api_key = st.text_input("Gemini API Key (Pilihan - Percuma)", type="password")
-    voice_label = st.selectbox("Pilih Suara AI", list(VOICES.keys()))
+    voice_label = st.selectbox("Mod Durasi & Kapsyen", list(VOICES.keys()))
     cta_choice = st.selectbox("Templat CTA", list(CTA_TEMPLATES.keys()))
     custom_cta = st.text_input("Ubah Teks CTA (Pilihan)", value=CTA_TEMPLATES[cta_choice])
 
@@ -234,9 +240,9 @@ if "skrip" in st.session_state:
         if not product_images and not char_video_file:
             st.error("Sila muat naik sekurang-kurangnya 1 gambar produk atau klip karakter.")
         else:
-            with st.spinner("Sedang menjana suara, auto-subtitles & menyusun video..."):
+            with st.spinner("Sedang menjana auto-subtitles & menyusun video..."):
                 with tempfile.TemporaryDirectory() as tmp:
-                    audio_path = os.path.join(tmp, "voice.mp3")
+                    audio_path = os.path.join(tmp, "audio.wav")
                     out_path = os.path.join(tmp, "affiliate_video.mp4")
 
                     words = generate_voice_and_timings(final_script, audio_path)

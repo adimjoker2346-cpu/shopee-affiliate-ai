@@ -1,51 +1,36 @@
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import wave
-
-
-def ensure_packages():
-    """Pasang pakej penting secara automatik jika Streamlit melangkau requirements.txt."""
-    required = [
-        ("moviepy", "moviepy"),
-        ("gTTS", "gtts"),
-        ("google-genai", "google.genai"),
-    ]
-    for pkg_name, import_name in required:
-        try:
-            __import__(import_name)
-        except ImportError:
-            subprocess.check_call(
-                [sys.executable, "-m", "pip", "install", "--quiet", pkg_name]
-            )
-
-
-ensure_packages()
-
 import numpy as np
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-try:
-    from moviepy.editor import (
-        AudioFileClip,
-        CompositeVideoClip,
-        ImageClip,
-        VideoClip,
-        VideoFileClip,
-        concatenate_videoclips,
-    )
-except ImportError:
-    from moviepy import (
-        AudioFileClip,
-        CompositeVideoClip,
-        ImageClip,
-        VideoClip,
-        VideoFileClip,
-        concatenate_videoclips,
-    )
+
+def try_install(pkg_name: str, import_name: str) -> bool:
+    """Cuba pasang pakej tambahan secara senyap tanpa menyebabkan aplikasi terhenti jika gagal."""
+    try:
+        __import__(import_name)
+        return True
+    except ImportError:
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--quiet", pkg_name],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            __import__(import_name)
+            return True
+        except Exception:
+            return False
+
+
+HAS_GTTS = try_install("gTTS", "gtts")
+HAS_GENAI = try_install("google-genai", "google.genai")
 
 # Konfigurasi Paparan 9:16 (HD Menegak)
 W, H = 720, 1280
@@ -59,29 +44,20 @@ CTA_TEMPLATES = {
 }
 
 VOICES = {
-    "Suara AI Melayu (gTTS)": "ms",
+    "Suara AI Melayu (Auto Fallback jika tidak disokong)": "ms",
     "Mod Tanpa Suara (Auto-Durasi)": "silent",
 }
 
 
-def set_clip_duration(clip, dur):
-    return clip.with_duration(dur) if hasattr(clip, "with_duration") else clip.set_duration(dur)
-
-
-def set_clip_start(clip, start):
-    return clip.with_start(start) if hasattr(clip, "with_start") else clip.set_start(start)
-
-
-def set_clip_audio(clip, audio):
-    return clip.with_audio(audio) if hasattr(clip, "with_audio") else clip.set_audio(audio)
-
-
-def subclip_compat(clip, start, end):
-    return clip.subclipped(start, end) if hasattr(clip, "subclipped") else clip.subclip(start, end)
-
-
-def fl_image_compat(clip, func):
-    return clip.image_transform(func) if hasattr(clip, "image_transform") else clip.fl_image(func)
+def get_ffmpeg_bin():
+    """Cari laluan ffmpeg pada pelayan."""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    if try_install("imageio-ffmpeg", "imageio_ffmpeg"):
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    return None
 
 
 def fetch_title_from_link(url: str) -> str:
@@ -91,7 +67,7 @@ def fetch_title_from_link(url: str) -> str:
 
 def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_key: str):
     """Jana skrip 12-18 saat dan prompt karakter menggunakan Gemini API (atau templat pintar)."""
-    if api_key.strip():
+    if api_key.strip() and HAS_GENAI:
         try:
             from google import genai
             client = genai.Client(api_key=api_key.strip())
@@ -113,7 +89,7 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
             char_prompt = text.split("PROMPT_KARAKTER:")[1].strip()
             return skrip, char_prompt
         except Exception as e:
-            st.warning(f"Mod fallback digunakan (Ralat Gemini API: {e})")
+            st.warning(f"Mod templat digunakan (Gemini API: {e})")
 
     skrip = (
         f"Menyesal tak beli {product_name} ni dari dulu! "
@@ -129,24 +105,39 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
     return skrip, char_prompt
 
 
-def generate_voice_and_timings(text: str, tmp_dir: str, mode: str):
-    """Jana suara AI Melayu gTTS (dengan fallback WAV automatik jika gTTS gagal)."""
+def get_audio_duration(ffmpeg_bin: str, audio_path: str) -> float:
+    """Kesan tempoh fail audio menggunakan output ffmpeg."""
+    res = subprocess.run(
+        [ffmpeg_bin, "-i", audio_path],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    for line in res.stdout.splitlines():
+        if "Duration:" in line:
+            part = line.split("Duration:")[1].split(",")[0].strip()
+            h, m, s = part.split(":")
+            return float(h) * 3600 + float(m) * 60 + float(s)
+    return 12.0
+
+
+def generate_voice_and_timings(text: str, tmp_dir: str, mode: str, ffmpeg_bin: str):
+    """Jana fail audio (gTTS jika tersedia, atau WAV fallback) serta masa kapsyen."""
     raw_words = [w for w in text.split() if w.strip()]
     est_total = min(max(len(raw_words) * 0.42, 10.0), 20.0)
-    audio_path = os.path.join(tmp_dir, "voice.mp3")
+    audio_path = ""
 
-    if mode != "silent":
+    if mode != "silent" and HAS_GTTS:
         try:
             from gtts import gTTS
+            mp3_path = os.path.join(tmp_dir, "voice.mp3")
             tts = gTTS(text=text, lang="ms")
-            tts.save(audio_path)
-            clip = AudioFileClip(audio_path)
-            est_total = max(clip.duration, 4.0)
-            clip.close()
+            tts.save(mp3_path)
+            dur = get_audio_duration(ffmpeg_bin, mp3_path)
+            est_total = min(max(dur + 0.5, 10.0), 20.0)
+            audio_path = mp3_path
         except Exception:
             audio_path = ""
-    else:
-        audio_path = ""
 
     if not audio_path or not os.path.exists(audio_path):
         audio_path = os.path.join(tmp_dir, "audio.wav")
@@ -163,7 +154,7 @@ def generate_voice_and_timings(text: str, tmp_dir: str, mode: str):
     for idx, w in enumerate(raw_words):
         start = idx * step
         words.append((start, start + step, w))
-    return audio_path, words
+    return audio_path, est_total, words
 
 
 def group_subtitles(words, words_per_chunk=3):
@@ -195,24 +186,22 @@ def fit_cover_9_16(pil_img: Image.Image) -> Image.Image:
     return img.crop((left, top, left + W, top + H))
 
 
-def make_zoom_clip(pil_img: Image.Image, duration: float) -> VideoClip:
-    """Hasilkan klip gambar produk dengan animasi zoom perlahan (Ken Burns)."""
-    base = fit_cover_9_16(pil_img)
-
-    def make_frame(t):
-        scale = 1.0 + 0.08 * (t / max(duration, 0.1))
-        nw, nh = int(W * scale), int(H * scale)
-        zoomed = base.resize((nw, nh), Image.Resampling.BILINEAR)
-        left = (nw - W) // 2
-        top = (nh - H) // 2
-        cropped = zoomed.crop((left, top, left + W, top + H))
-        return np.array(cropped)
-
-    return VideoClip(make_frame, duration=duration)
+def render_zoom_frame(base_img: Image.Image, progress: float) -> Image.Image:
+    """Hasilkan satu bingkai zoom perlahan (Ken Burns)."""
+    scale = 1.0 + 0.08 * min(max(progress, 0.0), 1.0)
+    nw, nh = int(W * scale), int(H * scale)
+    zoomed = base_img.resize((nw, nh), Image.Resampling.BILINEAR)
+    left = (nw - W) // 2
+    top = (nh - H) // 2
+    return zoomed.crop((left, top, left + W, top + H))
 
 
 def load_font(size: int):
-    for font_name in ["arialbd.ttf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"]:
+    for font_name in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+        "arialbd.ttf",
+    ]:
         try:
             return ImageFont.truetype(font_name, size)
         except Exception:
@@ -220,14 +209,14 @@ def load_font(size: int):
     return ImageFont.load_default()
 
 
-def create_text_overlay(
+def create_text_overlay_rgba(
     text: str,
     y_pos: int,
     bg_color=(0, 0, 0, 190),
     text_color=(255, 230, 0, 255),
     font_size=44,
-):
-    """Lukis kapsyen atau banner CTA menggunakan Pillow."""
+) -> Image.Image:
+    """Lukis lapisan kapsyen atau banner CTA lutsinar (RGBA) menggunakan Pillow."""
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     font = load_font(font_size)
@@ -247,18 +236,18 @@ def create_text_overlay(
         fill=text_color,
         align="center",
     )
-    return np.array(canvas)
+    return canvas
 
 
 # --- ANTARAMUKA STREAMLIT ---
 st.set_page_config(page_title="Shopee Affiliate AI Video", layout="centered")
 st.title("Shopee Affiliate AI Video Generator")
-st.caption("Jana video 10–20 saat lengkap dengan suara Melayu, klip produk, auto-subtitles & CTA.")
+st.caption("Jana video 10–20 saat lengkap dengan klip produk, auto-subtitles & CTA.")
 
 with st.sidebar:
     st.header("Tetapan Percuma")
     api_key = st.text_input("Gemini API Key (Pilihan - Percuma)", type="password")
-    voice_label = st.selectbox("Pilih Suara AI", list(VOICES.keys()))
+    voice_label = st.selectbox("Pilih Mod Audio", list(VOICES.keys()))
     cta_choice = st.selectbox("Templat CTA", list(CTA_TEMPLATES.keys()))
     custom_cta = st.text_input("Ubah Teks CTA (Pilihan)", value=CTA_TEMPLATES[cta_choice])
 
@@ -308,87 +297,153 @@ if "skrip" in st.session_state:
     st.code(st.session_state["char_prompt"], language="text")
 
     if st.button("Langkah 2: Render Video MP4"):
-        if not product_images and not char_video_file:
+        ffmpeg_bin = get_ffmpeg_bin()
+        if not ffmpeg_bin:
+            st.error(
+                "FFmpeg tidak ditemui di pelayan. Pastikan fail packages.txt di GitHub mengandungi perkataan: ffmpeg"
+            )
+        elif not product_images and not char_video_file:
             st.error("Sila muat naik sekurang-kurangnya 1 gambar produk atau klip karakter.")
         else:
-            with st.spinner("Sedang menjana suara, auto-subtitles & menyusun video..."):
+            with st.spinner("Sedang menjana auto-subtitles & menyusun video MP4..."):
                 with tempfile.TemporaryDirectory() as tmp:
                     out_path = os.path.join(tmp, "affiliate_video.mp4")
-
-                    audio_path, words = generate_voice_and_timings(
-                        final_script, tmp, VOICES[voice_label]
+                    audio_path, total_dur, words = generate_voice_and_timings(
+                        final_script, tmp, VOICES[voice_label], ffmpeg_bin
                     )
-                    audio_clip = AudioFileClip(audio_path)
-                    total_dur = min(max(audio_clip.duration + 0.5, 10.0), 20.0)
 
-                    visual_clips = []
-                    used_dur = 0.0
-
+                    char_frames = []
                     if char_video_file:
                         char_path = os.path.join(tmp, "char.mp4")
                         with open(char_path, "wb") as f:
                             f.write(char_video_file.read())
-                        raw_char = VideoFileClip(char_path).without_audio()
-                        char_dur = min(raw_char.duration, total_dur * 0.45)
-                        trimmed_char = subclip_compat(raw_char, 0, char_dur)
-                        resized_char = fl_image_compat(
-                            trimmed_char,
-                            lambda frame: np.array(fit_cover_9_16(Image.fromarray(frame))),
+                        frames_dir = os.path.join(tmp, "char_frames")
+                        os.makedirs(frames_dir, exist_ok=True)
+                        max_char_dur = total_dur * 0.45
+                        subprocess.run(
+                            [
+                                ffmpeg_bin,
+                                "-y",
+                                "-i",
+                                char_path,
+                                "-t",
+                                f"{max_char_dur:.2f}",
+                                "-vf",
+                                f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS}",
+                                os.path.join(frames_dir, "frame_%05d.jpg"),
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
                         )
-                        visual_clips.append(resized_char)
-                        used_dur += char_dur
+                        char_frames = sorted(
+                            os.path.join(frames_dir, fn)
+                            for fn in os.listdir(frames_dir)
+                            if fn.endswith(".jpg")
+                        )
 
-                    rem_dur = max(total_dur - used_dur, 1.0)
+                    base_images = []
                     if product_images:
-                        per_img = rem_dur / len(product_images)
                         for img_file in product_images:
-                            pil_img = Image.open(img_file)
-                            visual_clips.append(make_zoom_clip(pil_img, per_img))
+                            base_images.append(fit_cover_9_16(Image.open(img_file)))
 
-                    base_video = set_clip_duration(
-                        concatenate_videoclips(visual_clips, method="compose"),
-                        total_dur,
-                    )
-
-                    layers = [base_video]
-                    for start, end, phrase in group_subtitles(words, words_per_chunk=3):
-                        sub_img = create_text_overlay(phrase, y_pos=int(H * 0.72), font_size=46)
-                        sub_clip = set_clip_duration(
-                            set_clip_start(ImageClip(sub_img), start),
-                            max(end - start, 0.2),
+                    sub_chunks = group_subtitles(words, words_per_chunk=3)
+                    sub_overlays = [
+                        (
+                            start,
+                            end,
+                            create_text_overlay_rgba(phrase, y_pos=int(H * 0.72), font_size=46),
                         )
-                        layers.append(sub_clip)
-
-                    cta_start = max(0, total_dur - 4.5)
-                    cta_img = create_text_overlay(
+                        for start, end, phrase in sub_chunks
+                    ]
+                    cta_start = max(0.0, total_dur - 4.5)
+                    cta_overlay = create_text_overlay_rgba(
                         custom_cta,
                         y_pos=int(H * 0.87),
                         bg_color=(238, 77, 45, 240),
                         text_color=(255, 255, 255, 255),
                         font_size=34,
                     )
-                    cta_clip = set_clip_duration(
-                        set_clip_start(ImageClip(cta_img), cta_start),
-                        total_dur - cta_start,
-                    )
-                    layers.append(cta_clip)
 
-                    final_clip = set_clip_audio(
-                        CompositeVideoClip(layers, size=(W, H)),
-                        audio_clip,
-                    )
-                    final_clip.write_videofile(
-                        out_path, fps=FPS, codec="libx264", audio_codec="aac", logger=None
+                    total_frames = int(total_dur * FPS)
+                    char_frame_count = len(char_frames) if base_images else total_frames
+                    rem_frames = max(total_frames - char_frame_count, 1)
+
+                    ffmpeg_cmd = [
+                        ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "rawvideo",
+                        "-vcodec",
+                        "rawvideo",
+                        "-s",
+                        f"{W}x{H}",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-r",
+                        str(FPS),
+                        "-i",
+                        "-",
+                        "-i",
+                        audio_path,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-shortest",
+                        out_path,
+                    ]
+
+                    proc = subprocess.Popen(
+                        ffmpeg_cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
                     )
 
-                    with open(out_path, "rb") as f:
-                        video_bytes = f.read()
+                    for idx in range(total_frames):
+                        t = idx / FPS
+                        if char_frames and idx < char_frame_count:
+                            cf_path = char_frames[min(idx, len(char_frames) - 1)]
+                            frame = Image.open(cf_path).convert("RGBA")
+                        elif base_images:
+                            img_idx_pos = idx - (len(char_frames) if char_frames else 0)
+                            per_img_frames = max(rem_frames / len(base_images), 1.0)
+                            img_i = min(int(img_idx_pos / per_img_frames), len(base_images) - 1)
+                            local_prog = (img_idx_pos % per_img_frames) / per_img_frames
+                            frame = render_zoom_frame(base_images[img_i], local_prog).convert(
+                                "RGBA"
+                            )
+                        else:
+                            frame = Image.new("RGBA", (W, H), (20, 20, 20, 255))
 
-                    st.success("Video siap dijana!")
-                    st.video(video_bytes)
-                    st.download_button(
-                        "Muat Turun Video Affiliate (MP4)",
-                        data=video_bytes,
-                        file_name="shopee_affiliate_video.mp4",
-                        mime="video/mp4",
-                    )
+                        for s_start, s_end, s_img in sub_overlays:
+                            if s_start <= t <= s_end:
+                                frame = Image.alpha_composite(frame, s_img)
+                                break
+
+                        if t >= cta_start:
+                            frame = Image.alpha_composite(frame, cta_overlay)
+
+                        proc.stdin.write(frame.convert("RGB").tobytes())
+
+                    proc.stdin.close()
+                    ret = proc.wait()
+
+                    if ret == 0 and os.path.exists(out_path):
+                        with open(out_path, "rb") as f:
+                            video_bytes = f.read()
+                        st.success("Video siap dijana!")
+                        st.video(video_bytes)
+                        st.download_button(
+                            "Muat Turun Video Affiliate (MP4)",
+                            data=video_bytes,
+                            file_name="shopee_affiliate_video.mp4",
+                            mime="video/mp4",
+                        )
+                    else:
+                        err_msg = proc.stderr.read().decode("utf-8", errors="ignore")
+                        st.error(f"Gagal menjana video: {err_msg[-300:]}")

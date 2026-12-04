@@ -1,7 +1,29 @@
 import os
+import subprocess
+import sys
 import tempfile
 import textwrap
 import wave
+
+
+def ensure_packages():
+    """Pasang pakej penting secara automatik jika Streamlit melangkau requirements.txt."""
+    required = [
+        ("moviepy", "moviepy"),
+        ("gTTS", "gtts"),
+        ("google-genai", "google.genai"),
+    ]
+    for pkg_name, import_name in required:
+        try:
+            __import__(import_name)
+        except ImportError:
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "--quiet", pkg_name]
+            )
+
+
+ensure_packages()
+
 import numpy as np
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
@@ -37,8 +59,29 @@ CTA_TEMPLATES = {
 }
 
 VOICES = {
-    "Mod Auto-Durasi (Tanpa TTS Luar)": "auto",
+    "Suara AI Melayu (gTTS)": "ms",
+    "Mod Tanpa Suara (Auto-Durasi)": "silent",
 }
+
+
+def set_clip_duration(clip, dur):
+    return clip.with_duration(dur) if hasattr(clip, "with_duration") else clip.set_duration(dur)
+
+
+def set_clip_start(clip, start):
+    return clip.with_start(start) if hasattr(clip, "with_start") else clip.set_start(start)
+
+
+def set_clip_audio(clip, audio):
+    return clip.with_audio(audio) if hasattr(clip, "with_audio") else clip.set_audio(audio)
+
+
+def subclip_compat(clip, start, end):
+    return clip.subclipped(start, end) if hasattr(clip, "subclipped") else clip.subclip(start, end)
+
+
+def fl_image_compat(clip, func):
+    return clip.image_transform(func) if hasattr(clip, "image_transform") else clip.fl_image(func)
 
 
 def fetch_title_from_link(url: str) -> str:
@@ -86,24 +129,41 @@ def generate_script_and_prompt(product_name: str, usp: str, cta_text: str, api_k
     return skrip, char_prompt
 
 
-def generate_voice_and_timings(text: str, out_audio: str):
-    """Jana fail audio WAV fallback dan anggaran masa kapsyen supaya video tetap boleh di-render."""
+def generate_voice_and_timings(text: str, tmp_dir: str, mode: str):
+    """Jana suara AI Melayu gTTS (dengan fallback WAV automatik jika gTTS gagal)."""
     raw_words = [w for w in text.split() if w.strip()]
-    est_total = max(len(raw_words) * 0.42, 10.0)
-    est_total = min(est_total, 20.0)
-    sample_rate = 22050
-    n_samples = int(sample_rate * est_total)
-    with wave.open(out_audio, "w") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(np.zeros(n_samples, dtype=np.int16).tobytes())
+    est_total = min(max(len(raw_words) * 0.42, 10.0), 20.0)
+    audio_path = os.path.join(tmp_dir, "voice.mp3")
+
+    if mode != "silent":
+        try:
+            from gtts import gTTS
+            tts = gTTS(text=text, lang="ms")
+            tts.save(audio_path)
+            clip = AudioFileClip(audio_path)
+            est_total = max(clip.duration, 4.0)
+            clip.close()
+        except Exception:
+            audio_path = ""
+    else:
+        audio_path = ""
+
+    if not audio_path or not os.path.exists(audio_path):
+        audio_path = os.path.join(tmp_dir, "audio.wav")
+        sample_rate = 22050
+        n_samples = int(sample_rate * est_total)
+        with wave.open(audio_path, "w") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(sample_rate)
+            wav_file.writeframes(np.zeros(n_samples, dtype=np.int16).tobytes())
+
     step = est_total / max(len(raw_words), 1)
     words = []
     for idx, w in enumerate(raw_words):
         start = idx * step
         words.append((start, start + step, w))
-    return words
+    return audio_path, words
 
 
 def group_subtitles(words, words_per_chunk=3):
@@ -193,12 +253,12 @@ def create_text_overlay(
 # --- ANTARAMUKA STREAMLIT ---
 st.set_page_config(page_title="Shopee Affiliate AI Video", layout="centered")
 st.title("Shopee Affiliate AI Video Generator")
-st.caption("Jana video 10–20 saat lengkap dengan klip produk, auto-subtitles & CTA.")
+st.caption("Jana video 10–20 saat lengkap dengan suara Melayu, klip produk, auto-subtitles & CTA.")
 
 with st.sidebar:
     st.header("Tetapan Percuma")
     api_key = st.text_input("Gemini API Key (Pilihan - Percuma)", type="password")
-    voice_label = st.selectbox("Mod Durasi & Kapsyen", list(VOICES.keys()))
+    voice_label = st.selectbox("Pilih Suara AI", list(VOICES.keys()))
     cta_choice = st.selectbox("Templat CTA", list(CTA_TEMPLATES.keys()))
     custom_cta = st.text_input("Ubah Teks CTA (Pilihan)", value=CTA_TEMPLATES[cta_choice])
 
@@ -251,12 +311,13 @@ if "skrip" in st.session_state:
         if not product_images and not char_video_file:
             st.error("Sila muat naik sekurang-kurangnya 1 gambar produk atau klip karakter.")
         else:
-            with st.spinner("Sedang menjana auto-subtitles & menyusun video..."):
+            with st.spinner("Sedang menjana suara, auto-subtitles & menyusun video..."):
                 with tempfile.TemporaryDirectory() as tmp:
-                    audio_path = os.path.join(tmp, "audio.wav")
                     out_path = os.path.join(tmp, "affiliate_video.mp4")
 
-                    words = generate_voice_and_timings(final_script, audio_path)
+                    audio_path, words = generate_voice_and_timings(
+                        final_script, tmp, VOICES[voice_label]
+                    )
                     audio_clip = AudioFileClip(audio_path)
                     total_dur = min(max(audio_clip.duration + 0.5, 10.0), 20.0)
 
@@ -269,8 +330,10 @@ if "skrip" in st.session_state:
                             f.write(char_video_file.read())
                         raw_char = VideoFileClip(char_path).without_audio()
                         char_dur = min(raw_char.duration, total_dur * 0.45)
-                        resized_char = raw_char.subclip(0, char_dur).fl_image(
-                            lambda frame: np.array(fit_cover_9_16(Image.fromarray(frame)))
+                        trimmed_char = subclip_compat(raw_char, 0, char_dur)
+                        resized_char = fl_image_compat(
+                            trimmed_char,
+                            lambda frame: np.array(fit_cover_9_16(Image.fromarray(frame))),
                         )
                         visual_clips.append(resized_char)
                         used_dur += char_dur
@@ -282,16 +345,19 @@ if "skrip" in st.session_state:
                             pil_img = Image.open(img_file)
                             visual_clips.append(make_zoom_clip(pil_img, per_img))
 
-                    base_video = concatenate_videoclips(visual_clips, method="compose").set_duration(
-                        total_dur
+                    base_video = set_clip_duration(
+                        concatenate_videoclips(visual_clips, method="compose"),
+                        total_dur,
                     )
 
                     layers = [base_video]
                     for start, end, phrase in group_subtitles(words, words_per_chunk=3):
                         sub_img = create_text_overlay(phrase, y_pos=int(H * 0.72), font_size=46)
-                        layers.append(
-                            ImageClip(sub_img).set_start(start).set_duration(end - start)
+                        sub_clip = set_clip_duration(
+                            set_clip_start(ImageClip(sub_img), start),
+                            max(end - start, 0.2),
                         )
+                        layers.append(sub_clip)
 
                     cta_start = max(0, total_dur - 4.5)
                     cta_img = create_text_overlay(
@@ -301,11 +367,16 @@ if "skrip" in st.session_state:
                         text_color=(255, 255, 255, 255),
                         font_size=34,
                     )
-                    layers.append(
-                        ImageClip(cta_img).set_start(cta_start).set_duration(total_dur - cta_start)
+                    cta_clip = set_clip_duration(
+                        set_clip_start(ImageClip(cta_img), cta_start),
+                        total_dur - cta_start,
                     )
+                    layers.append(cta_clip)
 
-                    final_clip = CompositeVideoClip(layers, size=(W, H)).set_audio(audio_clip)
+                    final_clip = set_clip_audio(
+                        CompositeVideoClip(layers, size=(W, H)),
+                        audio_clip,
+                    )
                     final_clip.write_videofile(
                         out_path, fps=FPS, codec="libx264", audio_codec="aac", logger=None
                     )

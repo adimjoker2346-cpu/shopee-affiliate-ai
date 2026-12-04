@@ -1,7 +1,3 @@
 streamlit
-moviepy
 pillow
 numpy
-google-genai
-
-

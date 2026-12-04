@@ -5,14 +5,25 @@ import wave
 import numpy as np
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import (
-    AudioFileClip,
-    CompositeVideoClip,
-    ImageClip,
-    VideoClip,
-    VideoFileClip,
-    concatenate_videoclips,
-)
+
+try:
+    from moviepy.editor import (
+        AudioFileClip,
+        CompositeVideoClip,
+        ImageClip,
+        VideoClip,
+        VideoFileClip,
+        concatenate_videoclips,
+    )
+except ImportError:
+    from moviepy import (
+        AudioFileClip,
+        CompositeVideoClip,
+        ImageClip,
+        VideoClip,
+        VideoFileClip,
+        concatenate_videoclips,
+    )
 
 # Konfigurasi Paparan 9:16 (HD Menegak)
 W, H = 720, 1280
